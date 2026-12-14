@@ -1,0 +1,7 @@
+{
+  "prompt": "system.md",
+  "skills": [
+    "dispatch.md"
+  ],
+  "timeout_seconds": 600
+}

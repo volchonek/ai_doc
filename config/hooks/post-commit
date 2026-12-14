@@ -1,0 +1,2 @@
+#!/bin/sh
+exec .venv/Scripts/python.exe config/hooks/history.py
