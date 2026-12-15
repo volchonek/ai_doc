@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 import subprocess
 import sys
@@ -6,6 +7,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
+from .issues import issue
 from .validation import markdown, parse_plan, parse_review, require, validate_code
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +15,9 @@ ROLES = ("analyst", "developer", "reviewer")
 
 
 def read(path):
+    private = Path.home() / ".ai_doc"
+    if path.resolve().is_relative_to(private.resolve()):
+        raise ValueError("Чтение файлов MCP через пайплайн запрещено")
     return path.read_text(encoding="utf-8-sig")
 
 
@@ -61,6 +66,8 @@ def accept(folder, stage, response):
     require(stage == "reviewer", "Запуск уже завершён")
     review = parse_review(response)
     save(folder / "review.json", review)
+    if not review["approved"]:
+        issue("reviewer", "rejected", folder.name, comments=len(review["comments"]))
     return transition(folder, "APPROVED" if review["approved"] else "REJECTED")
 
 
@@ -80,6 +87,7 @@ def main():
     source.add_argument("--manager-prompt", action="store_true", help="Показать инструкции менеджера")
     source.add_argument("--task", type=Path, help="Файл задачи UTF-8")
     source.add_argument("--resume", type=Path, help="Папка запуска")
+    parser.add_argument("--resource", action="append", help="Проверить псевдоним MCP перед запуском")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reply", type=Path, help="Ответ текущего исполнителя")
     mode.add_argument("--worker", nargs=argparse.REMAINDER, help="Команда модели с аргументами")
@@ -87,24 +95,45 @@ def main():
     if args.manager_prompt:
         print(system_prompt("manager"))
         return 0
-    require(args.worker != [], "Укажите команду после --worker")
-    if args.task:
-        require(not args.reply, "--reply используется с --resume")
-        task = read(args.task).strip()
-        require(task, "Пустая задача")
-        folder = ROOT / "runs" / uuid4().hex
-        folder.mkdir(parents=True)
-        stage = transition(folder, "analyst", task)
-    else:
-        folder = args.resume.resolve()
-        stage = json.loads(read(folder / "state.json"))["stage"]
-    print(folder, flush=True)
-    if args.reply:
-        stage = accept(folder, stage, read(args.reply))
-    while args.worker and stage in ROLES:
-        print(stage, flush=True)
-        response = invoke(args.worker, read(folder / "request.json"))
-        stage = accept(folder, stage, response)
+    if args.resource:
+        from .mcp_client import check_resources
+        try:
+            ready = asyncio.run(check_resources(args.resource))
+        except Exception:
+            ready = False
+        if not ready:
+            issue("manager", "resource_check_failed")
+            raise ValueError("Проверка ресурса MCP не пройдена")
+    stage = "manager"
+    folder = None
+    try:
+        require(args.worker != [], "Укажите команду после --worker")
+        if args.task:
+            require(not args.reply, "--reply используется с --resume")
+            task = read(args.task).strip()
+            require(task, "Пустая задача")
+            folder = ROOT / "runs" / uuid4().hex
+            folder.mkdir(parents=True)
+            stage = transition(folder, "analyst", task)
+        else:
+            folder = args.resume.resolve()
+            require(folder.parent == (ROOT / "runs").resolve(), "Неверная папка запуска")
+            state = json.loads(read(folder / "state.json"))
+            require(isinstance(state, dict) and state.get("stage") in (*ROLES, "APPROVED", "REJECTED"),
+                    "Неизвестный этап")
+            stage = state["stage"]
+        print(folder, flush=True)
+        if args.reply:
+            stage = accept(folder, stage, read(args.reply))
+        while args.worker and stage in ROLES:
+            print(stage, flush=True)
+            response = invoke(args.worker, read(folder / "request.json"))
+            stage = accept(folder, stage, response)
+    except Exception as error:
+        run = folder.name if folder else None
+        issue(stage if stage in ROLES else "manager", type(error).__name__, run,
+              **({"line": error.lineno} if isinstance(error, SyntaxError) else {}))
+        raise
     print(stage)
     if stage in ROLES:
         print(folder / "request.json")
@@ -114,5 +143,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, SyntaxError, OSError, subprocess.SubprocessError) as error:
+    except subprocess.SubprocessError:
+        sys.exit("Ошибка вызова исполнителя")
+    except (ValueError, SyntaxError, OSError) as error:
         sys.exit(f"Ошибка QA pipeline — {error}")

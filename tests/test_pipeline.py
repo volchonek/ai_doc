@@ -1,7 +1,5 @@
 import json
 import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -23,12 +21,6 @@ OK = {"approved": True, "comments": []}
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-@pytest.fixture
-def workspace():
-    with TemporaryDirectory(dir=Path.cwd()) as folder:
-        yield Path(folder)
 
 
 def test_steps(workspace):

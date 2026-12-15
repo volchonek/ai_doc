@@ -7,3 +7,7 @@ __pycache__/
 runs/
 test-results/
 .env
+log/*
+!log/.gitkeep
+*mcp*.json
+.ai_doc/
